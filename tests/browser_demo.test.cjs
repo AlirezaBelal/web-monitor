@@ -134,34 +134,35 @@ test("repeated cycles stabilize, filtering is pure, ledger is bounded and reset 
   assert.equal(sim.snapshot().events.length, 3);
 });
 test("static CSP, synthetic targets, no networking, storage or HTML injection sinks", () => {
-  const html = fs.readFileSync("docs/index.html", "utf8"),
-    app = fs.readFileSync("docs/app.js", "utf8");
-  assert.match(html, /connect-src 'none'/);
-  assert.doesNotMatch(
-    app,
-    /fetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon|localStorage|sessionStorage|innerHTML|insertAdjacentHTML/,
-  );
-  assert(definitions.every((t) => t.url.includes(".example.test")));
-  assert.match(html, /maxlength="20000"/);
+  const scripts = ["docs/app.js", "docs/ui.js"];
+  for (const script of scripts) {
+    const source = fs.readFileSync(script, "utf8");
+    assert.doesNotMatch(source, /fetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon|localStorage|sessionStorage|innerHTML|insertAdjacentHTML/);
+  }
+  for (const page of ["index", "setup", "compare", "simulator", "about"]) {
+    const html = fs.readFileSync(`docs/${page}.html`, "utf8");
+    assert.match(html, /connect-src 'none'/);
+    assert.match(html, /<html lang="fa" dir="rtl">/);
+  }
+  assert(definitions.every((target) => target.url.includes(".example.test")));
+  assert.match(fs.readFileSync("docs/ui.js", "utf8"), /value.length > 20000/);
 });
 
 test("product presentation and installation precede optional educational tools", () => {
-  const html = fs.readFileSync("docs/index.html", "utf8");
-  const hero = html.match(/<section class="hero"[\s\S]*?<\/section>/)[0];
-  assert.match(hero, /href="#install"[\s\S]*?Get Started/);
-  assert.match(hero, /View on GitHub/);
-  assert.doesNotMatch(hero, /Try local comparison/);
-  assert(html.indexOf('id="install"') < html.indexOf('id="compare-workbench"'));
-  assert(html.indexOf('id="notifications"') < html.indexOf('id="demos"'));
+  const home = fs.readFileSync("docs/index.html", "utf8");
+  const setup = fs.readFileSync("docs/setup.html", "utf8");
+  const primary = home.indexOf('class="primary" href="setup.html"');
+  assert(primary >= 0);
+  assert(primary < home.indexOf('href="simulator.html"'));
+  assert(primary < home.indexOf('id="overview"'));
+  assert.match(home, /GitHub/);
   for (const value of [
-    "Windows PowerShell",
-    "macOS &amp; Linux",
-    ".\\.venv\\Scripts\\Activate.ps1",
-    "source .venv/bin/activate",
-    "--validate-config",
-    "--once",
-    "python -m http.server 8000 --bind 127.0.0.1 --directory demo",
-  ])
-    assert(html.includes(value), value);
-  assert.match(html, /Optional educational experiences/);
+    "Windows PowerShell", "Linux / macOS", "python3 -m venv",
+    "--validate-config", "--once",
+    "python -m http.server 8000 --bind 127.0.0.1 --directory signal-ledger-demo/demo"
+  ]) {
+    assert(setup.includes(value), value);
+  }
+  assert.match(setup, /Scripts\\python.exe/);
+  assert.match(setup, /\.venv\/bin\/activate/);
 });

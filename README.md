@@ -1,14 +1,13 @@
-# Web Monitor
+# <img src="docs/mark.svg" width="40" height="40" alt=""> Signal Ledger | رصدبان
 
 [![CI](https://github.com/AlirezaBelal/web-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/AlirezaBelal/web-monitor/actions/workflows/ci.yml)
 
-> A configurable Python service for monitoring selected webpage content, detecting meaningful changes, and delivering alerts without persisting scraped content.
+Signal Ledger is a self-hosted Python service that monitors selected webpage content and sends configured change notifications. Its static site provides a local text comparison and an educational simulator.
 
-Web Monitor turns repeated manual page checks into a small operational workflow:
-
-**fetch → retry/backoff → select → normalize → hash → compare → notify → commit state**
-
-It supports multiple independent targets in one process, console/desktop/Webhook/Telegram notifications, privacy-safe health output, Docker deployment, and a hardened systemd service example.
+- [Setup and local first run](docs/setup.html)
+- [Privacy](PRIVACY.md)
+- [Operational notes](MAINTENANCE.md)
+- [Security](SECURITY.md) · [MIT](LICENSE)
 
 ## Core capabilities
 
@@ -31,74 +30,30 @@ It supports multiple independent targets in one process, console/desktop/Webhook
 - single-run or continuous polling modes
 - real localhost CLI end-to-end tests
 - Docker and systemd deployment examples
-- GitHub Actions across Python 3.10–3.14 with dependency auditing
+- GitHub Actions across Python 3.10â€“3.14 with dependency auditing
 
 ## Quick start
 
-Requires **Python 3.10+**.
+Create a virtual environment and install `requirements.txt`. On Windows use
+`.venv\Scripts\python.exe` in the commands below. See the [setup guide](docs/setup.html)
+for PowerShell, Linux/macOS, Docker and systemd.
 
 ```bash
-git clone https://github.com/AlirezaBelal/web-monitor.git
-cd web-monitor
-python -m venv .venv
+python scripts/create_loopback.py
+python -m http.server 8000 --bind 127.0.0.1 --directory signal-ledger-demo/demo
 ```
 
-Linux / macOS:
+In a second terminal at the repository root, using the same environment:
 
 ```bash
-source .venv/bin/activate
+python main.py --config signal-ledger-demo/config.json --validate-config
+python main.py --config signal-ledger-demo/config.json --once
 ```
 
-Windows PowerShell:
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-Install core dependencies:
-
-```bash
-python -m pip install -r requirements.txt
-```
-
-Create local configuration (the example uses console notifications and needs no secrets):
-
-```bash
-python -c "import shutil; shutil.copyfile('config.example.json', 'config.json')"
-```
-
-The example watches `http://127.0.0.1:8000/`. For a safe local demo, create a
-`demo` directory containing an `index.html` file with `<main>Initial value</main>`.
-In a second terminal, serve only that directory on loopback:
-
-```bash
-python -m http.server 8000 --bind 127.0.0.1 --directory demo
-```
-
-Validate it without making a network request:
-
-```bash
-python main.py --config config.json --validate-config
-```
-
-Validation checks configuration structure, not reachability or notification credentials.
-
-Run the configured target once:
-
-```bash
-python main.py --config config.json --once
-```
-
-The first successful check prints `baseline` without notifying. Run `--once` again
-to see `unchanged`. Edit the text in `demo/index.html`, then run `--once` to see
-`changed` and a console alert. For real monitoring, replace the loopback URL and
-selector in your local config with an authorized target.
-
-Start continuous monitoring:
-
-```bash
-python main.py --config config.json
-```
+Validation checks structure offline. Run once again to see `unchanged`. Edit the
+generated page and run once to see `changed` and a console notification. The
+exercise directory is created exclusively. Existing files are retained. For
+continuous polling omit `--once` and use Ctrl+C to stop.
 
 ## Multi-target configuration
 
@@ -145,10 +100,10 @@ The legacy single-target format remains supported.
 
 ## Retry and failure isolation
 
-`max_attempts` is limited to 1–10. Between transient failures, Web Monitor waits:
+`max_attempts` is limited to 1â€“10. Between transient failures, Web Monitor waits:
 
 ```text
-backoff_seconds × 2^(attempt - 1)
+backoff_seconds Ã— 2^(attempt - 1)
 ```
 
 Transient network errors and HTTP `429`, `500`, `502`, `503`, and `504` are retried. Non-retryable HTTP failures such as `404` stop immediately. **Page redirects are deliberately not followed**: if the target returns HTTP 3xx, configure its final HTTP(S) URL explicitly instead. This prevents an authorized URL from silently redirecting the monitor to an unexpected host or private-network resource.
@@ -306,10 +261,10 @@ Tracked deployment assets:
 
 ```text
 deploy/
-├── webmonitor.service
-├── config.systemd.example.json
-├── config.container.example.json
-└── webmonitor.env.example
+â”œâ”€â”€ webmonitor.service
+â”œâ”€â”€ config.systemd.example.json
+â”œâ”€â”€ config.container.example.json
+â””â”€â”€ webmonitor.env.example
 ```
 
 A typical Linux installation uses:
@@ -432,7 +387,7 @@ Released under the [MIT License](LICENSE).
 
 ## HTTP response resource boundary
 
-`max_response_bytes` defaults to `2000000` (allowed: `1024`–`50000000`). Both the
+`max_response_bytes` defaults to `2000000` (allowed: `1024`â€“`50000000`). Both the
 declared Content-Length and observed streamed body are checked. Requests decompresses
 compressed bodies before the observed-byte check. This bounds retained body data,
 not total process memory: decoding, decompression, HTML parsing, and hashing need

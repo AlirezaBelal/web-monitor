@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from hashlib import sha256
 import json
 import math
+import os
 from pathlib import Path
 import re
+import stat
+import tempfile
 import time
 from typing import Callable, Mapping, Optional
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 import requests
+from urllib3.exceptions import HTTPError as StreamError
 
 
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
@@ -210,6 +216,8 @@ class MonitorSuiteConfig:
                 output_paths = {
                     path.resolve(),
                     path.with_name(path.name + ".tmp").resolve(),
+                    path.with_name(f".{path.name}.lock").resolve(),
+                    path.with_name(f".{path.name}.retry").resolve(),
                 }
             except (OSError, RuntimeError, ValueError) as exc:
                 raise ConfigurationError(
@@ -327,7 +335,69 @@ class SnapshotStore:
     def __init__(self, path: str) -> None:
         self.path = Path(path)
 
+    def _validate_parents(self) -> None:
+        # A redirected directory would put the lock and atomic write outside
+        # the configured tree. Treat Windows junctions as redirects too.
+        parent = self.path.absolute().parent
+        for directory in reversed((parent, *parent.parents)):
+            try:
+                info = directory.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise MonitorError("Unable to inspect monitor state directory") from exc
+            reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            if reparse or not stat.S_ISDIR(info.st_mode):
+                raise MonitorError("Monitor state directory must not redirect to another path")
+
+    def _validate_path(self) -> None:
+        self._validate_parents()
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise MonitorError("Unable to inspect monitor state") from exc
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise MonitorError("Monitor state path is not a private regular file")
+
+    @contextmanager
+    def transaction(self):
+        """Keep the per-target read, notification and commit under one writer lock."""
+        lock_path = self.path.with_name(f".{self.path.name}.lock")
+        descriptor = None
+        try:
+            self._validate_parents()
+            self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            self._validate_parents()
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(lock_path, flags, 0o600)
+            info = os.fstat(descriptor)
+            current = lock_path.lstat()
+            if (not stat.S_ISREG(current.st_mode) or info.st_nlink != 1
+                    or not os.path.samestat(info, current)):
+                raise MonitorError("Monitor state lock is not a private regular file")
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if descriptor is not None:
+                os.close(descriptor)
+            raise MonitorError("Unable to acquire monitor state lock") from exc
+        except BaseException:
+            if descriptor is not None:
+                os.close(descriptor)
+            raise
+        try:
+            yield
+        finally:
+            os.close(descriptor)
+
     def load_digest(self, expected_monitor_key: Optional[str] = None) -> Optional[str]:
+        self._validate_path()
         if not self.path.exists():
             return None
 
@@ -343,6 +413,15 @@ class SnapshotStore:
         if not isinstance(payload, Mapping):
             raise MonitorError("Monitor state is invalid")
 
+        if "version" in payload:
+            version = payload["version"]
+            if type(version) is not int or version != self.STATE_VERSION:
+                raise MonitorError("Monitor state version is unsupported")
+
+        digest = payload.get("sha256")
+        if not _is_sha256_hex(digest):
+            raise MonitorError("Monitor state is invalid")
+
         if expected_monitor_key is not None:
             stored_monitor_key = payload.get("monitor_key")
             if stored_monitor_key is None:
@@ -352,9 +431,6 @@ class SnapshotStore:
             if stored_monitor_key != expected_monitor_key:
                 return None
 
-        digest = payload.get("sha256")
-        if not _is_sha256_hex(digest):
-            raise MonitorError("Monitor state is invalid")
         return str(digest)
 
     def save_digest(self, digest: str, monitor_key: Optional[str] = None) -> None:
@@ -367,16 +443,66 @@ class SnapshotStore:
         if monitor_key is not None:
             payload["monitor_key"] = monitor_key
 
+        self._write(payload)
+
+    def retry_deadline(self, monitor_key: str) -> float:
+        retry = SnapshotStore(str(self.path.with_name(f".{self.path.name}.retry")))
+        retry._validate_path()
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temporary_path = self.path.with_name(f"{self.path.name}.tmp")
-            temporary_path.write_text(
-                json.dumps(payload, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            temporary_path.replace(self.path)
+            with retry.path.open("rb") as source:
+                data = source.read(MAX_STATE_BYTES + 1)
+        except FileNotFoundError:
+            return 0.0
         except OSError as exc:
-            raise MonitorError("Unable to write monitor state") from exc
+            raise MonitorError("Unable to read Retry-After state") from exc
+        try:
+            if len(data) > MAX_STATE_BYTES:
+                raise ValueError
+            payload = json.loads(data)
+            deadline = payload["not_before"]
+            if deadline is None:
+                return math.inf if payload["monitor_key"] == monitor_key else 0.0
+            if type(deadline) not in (int, float) or not math.isfinite(deadline) or deadline < 0:
+                raise ValueError
+            return float(deadline) if payload["monitor_key"] == monitor_key else 0.0
+        except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+            raise MonitorError("Retry-After state is invalid") from exc
+
+    def defer(self, monitor_key: str, delay: float) -> None:
+        retry = SnapshotStore(str(self.path.with_name(f".{self.path.name}.retry")))
+        # A delay unsafe to represent is indefinite, never truncated.
+        deadline = time.time() + delay if delay < 1e15 else None
+        retry._write({"monitor_key": monitor_key, "not_before": deadline})
+
+    def _write(self, payload: Mapping[str, object]) -> None:
+        write_private_json(self.path, payload, "Unable to write monitor state")
+
+
+def write_private_json(path: Path, payload: Mapping[str, object], error: str) -> None:
+    temporary_path = None
+    store = SnapshotStore(str(path))
+    try:
+        store._validate_path()
+        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        store._validate_path()
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as output:
+            temporary_path = Path(output.name)
+            output.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+        store._validate_path()
+        temporary_path.replace(path)
+    except OSError as exc:
+        raise MonitorError(error) from exc
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 Notifier = Callable[[str, str], None]
@@ -400,6 +526,7 @@ class WebMonitor:
         self.session = session or requests.Session()
         self.store = store or SnapshotStore(config.state_file)
         self.sleeper = sleeper
+        self._retry_not_before = 0.0
 
     def close(self) -> None:
         """Release owned transports; injected sessions remain caller-owned."""
@@ -409,18 +536,44 @@ class WebMonitor:
         if close_notifier is not None:
             close_notifier()
 
-    def _request_with_retry(self) -> requests.Response:
+    @staticmethod
+    def _retry_after_seconds(value: str) -> Optional[float]:
+        value = value.strip()
+        if re.fullmatch(r"[0-9]+", value):
+            # Oversized delays must never turn into an immediate retry.
+            digits = value.lstrip("0") or "0"
+            return float(digits) if len(digits) <= 15 else math.inf
+        try:
+            deadline = parsedate_to_datetime(value)
+            if deadline.tzinfo is None:
+                return None
+            return max(0.0, deadline.timestamp() - time.time())
+        except (ValueError, TypeError, OverflowError, OSError):
+            return None
+
+    def _request_with_retry(self, network_budget: Optional[float] = None) -> str:
         last_exception: Optional[requests.RequestException] = None
         attempts_used = 0
 
+        if time.monotonic() < self._retry_not_before:
+            raise MonitorError("HTTP request deferred by Retry-After")
+        budget = 2 * self.config.request_timeout_seconds
+        if network_budget is not None:
+            budget = min(budget, network_budget)
+        target_deadline = time.monotonic() + budget
         for attempt in range(1, self.config.max_attempts + 1):
             attempts_used = attempt
             response = None
+            remaining = target_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            attempt_timeout = min(remaining, self.config.request_timeout_seconds)
+            attempt_deadline = time.monotonic() + attempt_timeout
             try:
                 response = self.session.get(
                     self.config.target_url,
                     headers={"User-Agent": self.config.user_agent},
-                    timeout=self.config.request_timeout_seconds,
+                    timeout=attempt_timeout,
                     stream=True,
                     allow_redirects=False,
                 )
@@ -429,25 +582,35 @@ class WebMonitor:
                     # A monitored page may redirect to a different host or
                     # private network. Require the operator to configure the
                     # intended destination explicitly.
-                    response.close()
                     raise MonitorError(
                         "HTTP redirect or non-success status; configure the final target URL"
                     )
-                return response
+                return self._read_limited_response_text(response, attempt_deadline)
             except requests.RequestException as exc:
-                if response is not None:
-                    response.close()
                 last_exception = exc
                 status_code = getattr(
                     getattr(exc, "response", None), "status_code", None
                 )
                 retryable = status_code is None or status_code in RETRYABLE_STATUS_CODES
+                delay = self.config.backoff_seconds * (2 ** (attempt - 1))
+                if response is not None and status_code in (429, 503):
+                    server_delay = self._retry_after_seconds(response.headers.get("Retry-After", ""))
+                    if server_delay is not None:
+                        self._retry_not_before = time.monotonic() + server_delay
+                        # Defer the target rather than holding all later targets.
+                        if server_delay > 0:
+                            if isinstance(self.store, SnapshotStore):
+                                self.store.defer(self.config.monitor_key, server_delay)
+                            break
                 if not retryable or attempt >= self.config.max_attempts:
                     break
-
-                delay = self.config.backoff_seconds * (2 ** (attempt - 1))
-                if delay > 0:
-                    self.sleeper(delay)
+            finally:
+                if response is not None:
+                    response.close()
+            if delay >= target_deadline - time.monotonic():
+                break
+            if delay > 0:
+                self.sleeper(delay)
 
         status_code = getattr(
             getattr(last_exception, "response", None), "status_code", None
@@ -459,43 +622,60 @@ class WebMonitor:
         )
         raise MonitorError(message) from last_exception
 
-    def _read_limited_response_text(self, response: requests.Response) -> str:
-        """Read a streamed response without allowing unbounded memory growth."""
+    @staticmethod
+    def _stream_chunks(response: requests.Response):
+        raw = getattr(response, "raw", None)
+        if isinstance(response, requests.Response) and hasattr(raw, "read1"):
+            # read1 yields available bytes without waiting for a full 64 KiB.
+            # This lets the deadline observe a steadily trickling response.
+            try:
+                while chunk := raw.read1(65_536, decode_content=True):
+                    yield chunk
+            except (StreamError, OSError) as exc:
+                raise requests.ConnectionError("HTTP response body could not be read") from exc
+        else:
+            yield from response.iter_content(chunk_size=65_536)
+
+    def _read_limited_response_text(
+        self, response: requests.Response, deadline: float
+    ) -> str:
+        """Read a complete supported response under the decoded byte limit."""
+        content_type = response.headers.get("Content-Type")
+        if content_type is not None and content_type.partition(";")[0].strip().lower() not in {
+            "text/html", "application/xhtml+xml"
+        }:
+            raise MonitorError("HTTP response media type is unsupported")
+        declared_length = response.headers.get("Content-Length")
+        if declared_length is not None:
+            length = declared_length.strip()
+            if not re.fullmatch(r"[0-9]+", length):
+                raise MonitorError("HTTP response Content-Length is invalid")
+            significant = length.lstrip("0") or "0"
+            if len(significant) > 8 or int(significant) > self.config.max_response_bytes:
+                raise MonitorError("HTTP response exceeded configured size limit")
+
         chunks: list[bytes] = []
         total_bytes = 0
+        for chunk in self._stream_chunks(response):
+            if time.monotonic() >= deadline:
+                raise requests.Timeout("Response body deadline exceeded")
+            total_bytes += len(chunk)
+            if total_bytes > self.config.max_response_bytes:
+                raise MonitorError("HTTP response exceeded configured size limit")
+            chunks.append(chunk)
+        if time.monotonic() >= deadline:
+            raise requests.Timeout("Response body deadline exceeded")
+        if declared_length is not None and not response.headers.get("Content-Encoding"):
+            if not response.headers.get("Transfer-Encoding") and total_bytes != int(significant):
+                raise requests.exceptions.ChunkedEncodingError("Incomplete HTTP response body")
         try:
-            declared_length = response.headers.get("Content-Length")
-            if declared_length:
-                try:
-                    if int(declared_length) > self.config.max_response_bytes:
-                        raise MonitorError(
-                            "HTTP response exceeded configured size limit"
-                        )
-                except ValueError:
-                    pass
+            return b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
+        except (LookupError, UnicodeError) as exc:
+            raise MonitorError("HTTP response encoding is invalid") from exc
 
-            for chunk in response.iter_content(chunk_size=65_536):
-                if not chunk:
-                    continue
-                total_bytes += len(chunk)
-                if total_bytes > self.config.max_response_bytes:
-                    raise MonitorError("HTTP response exceeded configured size limit")
-                chunks.append(chunk)
-
-            encoding = response.encoding or "utf-8"
-            try:
-                return b"".join(chunks).decode(encoding, errors="replace")
-            except (LookupError, UnicodeError) as exc:
-                raise MonitorError("HTTP response encoding is invalid") from exc
-        except requests.RequestException as exc:
-            raise MonitorError("HTTP response body could not be read") from exc
-        finally:
-            response.close()
-
-    def fetch_digest(self) -> tuple[str, int]:
+    def fetch_digest(self, network_budget: Optional[float] = None) -> tuple[str, int]:
         """Fetch the page, extract configured content, and return its digest."""
-        response = self._request_with_retry()
-        response_text = self._read_limited_response_text(response)
+        response_text = self._request_with_retry(network_budget)
 
         soup = BeautifulSoup(response_text, "html.parser")
         try:
@@ -516,11 +696,18 @@ class WebMonitor:
         digest = sha256(selected_content.encode("utf-8")).hexdigest()
         return digest, len(elements)
 
-    def check_once(self) -> CheckResult:
+    def check_once(self, *, network_budget: Optional[float] = None) -> CheckResult:
         """Run one check and classify it as baseline, unchanged, or changed."""
-        current_digest, matched_elements = self.fetch_digest()
+        transaction = getattr(type(self.store), "transaction", None)
+        with (transaction(self.store) if transaction else nullcontext()):
+            return self._check_under_lock(network_budget)
+
+    def _check_under_lock(self, network_budget: Optional[float]) -> CheckResult:
         monitor_key = self.config.monitor_key
         previous_digest = self.store.load_digest(monitor_key)
+        if isinstance(self.store, SnapshotStore) and time.time() < self.store.retry_deadline(monitor_key):
+            raise MonitorError("HTTP request deferred by Retry-After")
+        current_digest, matched_elements = (self.fetch_digest() if network_budget is None else self.fetch_digest(network_budget))
 
         if previous_digest is None:
             self.store.save_digest(current_digest, monitor_key)
@@ -539,7 +726,10 @@ class WebMonitor:
         except Exception as exc:
             raise MonitorError("Notification delivery failed") from exc
 
-        self.store.save_digest(current_digest, monitor_key)
+        try:
+            self.store.save_digest(current_digest, monitor_key)
+        except MonitorError as exc:
+            raise MonitorError("State commit failed after notification; delivery may repeat") from exc
         return CheckResult(status="changed", matched_elements=matched_elements)
 
 
