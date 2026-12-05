@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased — v1.0.0 candidate
+## v2.0.0
 
-- Persian five-page static site with local comparison and a five-stage simulator.
-- Version-aware digest state and private temporary files.
-- Bounded body-read retries, response metadata validation and durable Retry-After deferrals.
-- Independent Chromium, Firefox, WebKit and Pages verification jobs.
+- GitHub is the entry point for installation, documentation and source releases.
+- Removed the standalone GitHub Pages site and its public browser features. The removal of public functionality and the old site URL requires a major release.
+- The Python CLI, Config and State contracts, including both Python comparison modes, are unchanged.
+
+## v1.0.0
+
+- First stable release with multi-target Python monitoring, bounded retries, durable Retry-After deferrals and atomic state.
+- The archived release includes the original static site and its browser features.
