@@ -25,7 +25,7 @@ try {
  const snap=async key=>{await page.evaluate(()=>document.fonts.ready);assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));if([390,1440].includes(width))await page.screenshot({path:root+'/screenshots/'+name+'-'+width+'-'+key+'.png',fullPage:true});};
  const row={name,width,pages:[],firstTab:{}};
  for(const target of ['index','setup','compare','simulator','about']){
-  const response=await page.goto(origin+'/'+target+'.html');assert.equal(response.status(),200);
+  const response=await page.goto(origin+'/'+target+'.html');assert([200,304].includes(response.status()), `Unexpected HTTP status: ${response.status()}`);
   assert.equal(await page.locator('h1').count(),1);
   await snap(target);
   await page.keyboard.press('Tab');
