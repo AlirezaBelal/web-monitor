@@ -36,8 +36,11 @@ try {
   if(target==='setup'){
     for(const platform of ['windows','unix','docker','systemd']){
       await page.locator('#'+platform+' summary').click();assert.equal(await page.locator('details[open]').count(),1);
-      await page.locator('#'+platform+' .copy').click();
-      await page.waitForFunction(p=>document.querySelector('#'+p+' [role=status]').textContent.length>0,platform);
+      const commands=page.locator('#'+platform+' .command');
+      for(const command of await commands.all()){
+        await command.locator('.copy').click();
+        await command.locator('[role=status]').filter({hasText:/کپی/}).waitFor();
+      }
       await snap('setup-'+platform);
     }
   }
