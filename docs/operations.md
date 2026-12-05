@@ -180,7 +180,7 @@ Build:
 docker build -t webmonitor .
 ```
 
-The image runs as a non-root user. A container-oriented example is provided at `deploy/config.container.example.json`, using `/data` for mutable state and health output.
+The image runs as a non-root user. Container loopback addresses refer to the container itself. To monitor a service on another machine or the host, configure the authorized address reachable from the container. A container-oriented example is provided at `deploy/config.container.example.json`, using `/data` for mutable state and health output.
 
 Example:
 
@@ -197,7 +197,7 @@ Keep the real `webmonitor.env` outside source control. The tracked `deploy/webmo
 Validation without network access:
 
 ```bash
-docker run --rm \
+docker run --rm --network none \
   -v "$PWD/deploy/config.container.example.json:/config/config.json:ro" \
   webmonitor --config /config/config.json --validate-config
 ```
@@ -234,6 +234,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now webmonitor
 sudo systemctl status webmonitor
 ```
+
+Stop a running instance with `sudo systemctl stop webmonitor`.
 
 Do not place real notification credentials in the unit file or tracked repository files.
 
