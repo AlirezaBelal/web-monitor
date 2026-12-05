@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 import requests
+from urllib3.exceptions import HTTPError as StreamError
 
 
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
@@ -334,7 +335,23 @@ class SnapshotStore:
     def __init__(self, path: str) -> None:
         self.path = Path(path)
 
+    def _validate_parents(self) -> None:
+        # A redirected directory would put the lock and atomic write outside
+        # the configured tree. Treat Windows junctions as redirects too.
+        parent = self.path.absolute().parent
+        for directory in reversed((parent, *parent.parents)):
+            try:
+                info = directory.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise MonitorError("Unable to inspect monitor state directory") from exc
+            reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            if reparse or not stat.S_ISDIR(info.st_mode):
+                raise MonitorError("Monitor state directory must not redirect to another path")
+
     def _validate_path(self) -> None:
+        self._validate_parents()
         try:
             info = self.path.lstat()
         except FileNotFoundError:
@@ -350,7 +367,9 @@ class SnapshotStore:
         lock_path = self.path.with_name(f".{self.path.name}.lock")
         descriptor = None
         try:
+            self._validate_parents()
             self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            self._validate_parents()
             flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
             descriptor = os.open(lock_path, flags, 0o600)
             info = os.fstat(descriptor)
@@ -441,6 +460,8 @@ class SnapshotStore:
                 raise ValueError
             payload = json.loads(data)
             deadline = payload["not_before"]
+            if deadline is None:
+                return math.inf if payload["monitor_key"] == monitor_key else 0.0
             if type(deadline) not in (int, float) or not math.isfinite(deadline) or deadline < 0:
                 raise ValueError
             return float(deadline) if payload["monitor_key"] == monitor_key else 0.0
@@ -449,8 +470,9 @@ class SnapshotStore:
 
     def defer(self, monitor_key: str, delay: float) -> None:
         retry = SnapshotStore(str(self.path.with_name(f".{self.path.name}.retry")))
-        # Keep huge values safely in the future without overflowing JSON or timers.
-        retry._write({"monitor_key": monitor_key, "not_before": time.time() + min(delay, 1e15)})
+        # A delay unsafe to represent is indefinite, never truncated.
+        deadline = time.time() + delay if delay < 1e15 else None
+        retry._write({"monitor_key": monitor_key, "not_before": deadline})
 
     def _write(self, payload: Mapping[str, object]) -> None:
         write_private_json(self.path, payload, "Unable to write monitor state")
@@ -460,6 +482,7 @@ def write_private_json(path: Path, payload: Mapping[str, object], error: str) ->
     temporary_path = None
     store = SnapshotStore(str(path))
     try:
+        store._validate_path()
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         store._validate_path()
         with tempfile.NamedTemporaryFile(
@@ -599,6 +622,20 @@ class WebMonitor:
         )
         raise MonitorError(message) from last_exception
 
+    @staticmethod
+    def _stream_chunks(response: requests.Response):
+        raw = getattr(response, "raw", None)
+        if isinstance(response, requests.Response) and hasattr(raw, "read1"):
+            # read1 yields available bytes without waiting for a full 64 KiB.
+            # This lets the deadline observe a steadily trickling response.
+            try:
+                while chunk := raw.read1(65_536, decode_content=True):
+                    yield chunk
+            except (StreamError, OSError) as exc:
+                raise requests.ConnectionError("HTTP response body could not be read") from exc
+        else:
+            yield from response.iter_content(chunk_size=65_536)
+
     def _read_limited_response_text(
         self, response: requests.Response, deadline: float
     ) -> str:
@@ -619,7 +656,7 @@ class WebMonitor:
 
         chunks: list[bytes] = []
         total_bytes = 0
-        for chunk in response.iter_content(chunk_size=65_536):
+        for chunk in self._stream_chunks(response):
             if time.monotonic() >= deadline:
                 raise requests.Timeout("Response body deadline exceeded")
             total_bytes += len(chunk)

@@ -34,70 +34,26 @@ Signal Ledger is a self-hosted Python service that monitors selected webpage con
 
 ## Quick start
 
-Requires **Python 3.10+**.
+Create a virtual environment and install `requirements.txt`. On Windows use
+`.venv\Scripts\python.exe` in the commands below. See the [setup guide](docs/setup.html)
+for PowerShell, Linux/macOS, Docker and systemd.
 
 ```bash
-git clone https://github.com/AlirezaBelal/web-monitor.git
-cd web-monitor
-python -m venv .venv
+python scripts/create_loopback.py
+python -m http.server 8000 --bind 127.0.0.1 --directory signal-ledger-demo/demo
 ```
 
-Linux / macOS:
+In a second terminal at the repository root, using the same environment:
 
 ```bash
-source .venv/bin/activate
+python main.py --config signal-ledger-demo/config.json --validate-config
+python main.py --config signal-ledger-demo/config.json --once
 ```
 
-Windows PowerShell:
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-Install core dependencies:
-
-```bash
-python -m pip install -r requirements.txt
-```
-
-Create local configuration (the example uses console notifications and needs no secrets):
-
-```bash
-python -c "import shutil; shutil.copyfile('config.example.json', 'config.json')"
-```
-
-The example watches `http://127.0.0.1:8000/`. For a safe local demo, create a
-`demo` directory containing an `index.html` file with `<main>Initial value</main>`.
-In a second terminal, serve only that directory on loopback:
-
-```bash
-python -m http.server 8000 --bind 127.0.0.1 --directory demo
-```
-
-Validate it without making a network request:
-
-```bash
-python main.py --config config.json --validate-config
-```
-
-Validation checks configuration structure, not reachability or notification credentials.
-
-Run the configured target once:
-
-```bash
-python main.py --config config.json --once
-```
-
-The first successful check prints `baseline` without notifying. Run `--once` again
-to see `unchanged`. Edit the text in `demo/index.html`, then run `--once` to see
-`changed` and a console alert. For real monitoring, replace the loopback URL and
-selector in your local config with an authorized target.
-
-Start continuous monitoring:
-
-```bash
-python main.py --config config.json
-```
+Validation checks structure offline. Run once again to see `unchanged`. Edit the
+generated page and run once to see `changed` and a console notification. The
+exercise directory is created exclusively. Existing files are retained. For
+continuous polling omit `--once` and use Ctrl+C to stop.
 
 ## Multi-target configuration
 

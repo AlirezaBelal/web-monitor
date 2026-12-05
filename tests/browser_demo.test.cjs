@@ -159,7 +159,7 @@ test("product presentation and installation precede optional educational tools",
   for (const value of [
     "Windows PowerShell", "Linux / macOS", "python3 -m venv",
     "--validate-config", "--once",
-    "python -m http.server 8000 --bind 127.0.0.1 --directory demo"
+    "python -m http.server 8000 --bind 127.0.0.1 --directory signal-ledger-demo/demo"
   ]) {
     assert(setup.includes(value), value);
   }
