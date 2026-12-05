@@ -1,452 +1,60 @@
-# <img src="docs/mark.svg" width="40" height="40" alt=""> Signal Ledger | رصدبان
+# <img src="assets/signal-ledger.svg" width="40" height="40" alt=""> <bdi dir="rtl">رصدبان</bdi> | <bdi dir="ltr">Signal Ledger</bdi>
 
 [![CI](https://github.com/AlirezaBelal/web-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/AlirezaBelal/web-monitor/actions/workflows/ci.yml)
 
-Signal Ledger is a self-hosted Python service that monitors selected webpage content and sends configured change notifications. Its static site provides a local text comparison and an educational simulator.
+Run this Python service on your computer or server to watch selected content on pages you are authorized to monitor. Follow changes to documentation, notices, or other static HTML without keeping a copy of the page.
 
-- [Setup and local first run](docs/setup.html)
-- [Privacy](PRIVACY.md)
-- [Operational notes](MAINTENANCE.md)
-- [Security](SECURITY.md) · [MIT](LICENSE)
-
-## Core capabilities
-
-- one or many monitored targets per process
-- independent state per target
-- text or HTML comparison modes
-- explicit request timeout and User-Agent
-- retry with exponential backoff for transient network failures and HTTP `429/500/502/503/504`
-- fail-fast behavior for non-retryable HTTP failures such as `404`
-- first-run baseline semantics
-- target/config identity protection to prevent false alerts after changing URL, selector, or comparison mode
-- console notifications by default
-- optional desktop notifications
-- generic HTTP Webhook delivery
-- Telegram Bot API delivery
-- notification secrets resolved only from environment variables
-- at-least-once alert semantics: failed delivery does not commit the changed digest
-- privacy-safe health/metrics JSON
-- target failure isolation: one failing target does not block the rest
-- single-run or continuous polling modes
-- real localhost CLI end-to-end tests
-- Docker and systemd deployment examples
-- GitHub Actions across Python 3.10â€“3.14 with dependency auditing
+- Configure multiple independent targets and CSS selectors. Compare selected text or HTML using SHA-256 digests.
+- Get console, optional desktop, Webhook, or Telegram notifications. A successful first observation records a baseline silently.
+- Use bounded retries and backoff. A valid Retry-After on HTTP 429 or 503 defers that target without holding up later targets.
+- Run in Python 3.10–3.14, Docker, or systemd. The optional health report records local status without scraped content.
 
 ## Quick start
 
-Create a virtual environment and install `requirements.txt`. On Windows use
-`.venv\Scripts\python.exe` in the commands below. See the [setup guide](docs/setup.html)
-for PowerShell, Linux/macOS, Docker and systemd.
+Download the source from [GitHub Releases](https://github.com/AlirezaBelal/web-monitor/releases) or clone the repository. Open a terminal in the source directory.
 
-```bash
+**Windows PowerShell**
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/create_loopback.py
+.\.venv\Scripts\python.exe -m http.server 8000 --bind 127.0.0.1 --directory signal-ledger-demo/demo
+```
+
+**Linux and macOS**
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
 python scripts/create_loopback.py
 python -m http.server 8000 --bind 127.0.0.1 --directory signal-ledger-demo/demo
 ```
 
-In a second terminal at the repository root, using the same environment:
+The exercise creates a new `signal-ledger-demo` directory and leaves existing files intact. If it already exists, use a fresh checkout directory for a new exercise.
 
-```bash
+In a second terminal at the repository root, activate the same environment on Linux/macOS or substitute `.venv\Scripts\python.exe` for `python` on Windows.
+
+```sh
 python main.py --config signal-ledger-demo/config.json --validate-config
 python main.py --config signal-ledger-demo/config.json --once
 ```
 
-Validation checks structure offline. Run once again to see `unchanged`. Edit the
-generated page and run once to see `changed` and a console notification. The
-exercise directory is created exclusively. Existing files are retained. For
-continuous polling omit `--once` and use Ctrl+C to stop.
+Validation checks configuration offline. The first run prints `baseline`. A second run prints `unchanged`. Edit the content inside `<main>` in the generated page and run again to see `changed` and a console notification. For continuous polling, omit `--once` and use Ctrl+C to stop.
 
-## Multi-target configuration
+## Configuration and deployment
 
-`config.example.json` demonstrates the current format:
+Start with [the example JSON](config.example.json). Set an authorized target URL, CSS selector, comparison mode, and notification settings for each target.
 
-```json
-{
-  "check_interval_seconds": 300,
-  "request_timeout_seconds": 10,
-  "max_attempts": 3,
-  "backoff_seconds": 1,
-  "health_file": ".webmonitor/health.json",
-  "user_agent": "WebMonitor/4.0",
-  "targets": [
-    {
-      "name": "homepage",
-      "target_url": "http://127.0.0.1:8000/",
-      "css_selector": "main",
-      "comparison_mode": "text",
-      "notification": {
-        "backend": "console",
-        "title": "WebMonitor change detected",
-        "message": "Homepage content changed."
-      }
-    }
-  ]
-}
-```
+| Topic | Guide |
+| --- | --- |
+| Multiple targets, CSS selection, text and HTML modes, retries | [Configuration](docs/operations.md#multi-target-configuration) |
+| Console, Desktop, Webhook, Telegram | [Notification backends](docs/operations.md#notification-backends) |
+| Isolated configuration and persistent state in a container | [Docker deployment](docs/operations.md#docker-deployment) |
+| Restricted service account, environment secrets, safe shutdown | [systemd deployment](docs/operations.md#systemd-deployment) |
+| Health, limits, and responsible operation | [Operating reference](docs/operations.md) · [Maintenance](MAINTENANCE.md) |
 
-At most **64 targets** are allowed per process. JSON configuration input is
-limited to **1 MiB**, and each persisted digest state file to **16 KiB**;
-oversized files fail with controlled errors rather than being fully loaded.
+Keep configuration and secrets private. Redirects are rejected and HTTPS certificate verification stays enabled. Polling can miss changes that revert between observations. An alert can be repeated after a successful send followed by a failed state commit. Pages requiring JavaScript rendering or login are outside the supported scope. See [privacy](PRIVACY.md) and [security](SECURITY.md).
 
-Each multi-target entry requires a unique safe `name`. If `state_file` is omitted, Web Monitor derives `.webmonitor/<name>.json`. State and health output paths, including their `.tmp` write paths, must not overlap each other or the configuration file.
-Relative paths are resolved from the working directory. Run only one process per state directory.
-
-The legacy single-target format remains supported.
-
-### Comparison modes
-
-`text` compares normalized visible text inside selected elements. It is useful when markup changes are irrelevant.
-
-`html` compares the selected HTML fragment and can detect link or attribute changes even when visible text remains identical.
-
-## Retry and failure isolation
-
-`max_attempts` is limited to 1â€“10. Between transient failures, Web Monitor waits:
-
-```text
-backoff_seconds Ã— 2^(attempt - 1)
-```
-
-Transient network errors and HTTP `429`, `500`, `502`, `503`, and `504` are retried. Non-retryable HTTP failures such as `404` stop immediately. **Page redirects are deliberately not followed**: if the target returns HTTP 3xx, configure its final HTTP(S) URL explicitly instead. This prevents an authorized URL from silently redirecting the monitor to an unexpected host or private-network resource.
-
-In multi-target mode, a failed target is reported as an error while the remaining targets continue to run. `--once` exits with status `1` if any target check or configured health write fails.
-
-## Notification backends
-
-Notification messages contain only configured target names/titles/messages. Web Monitor does not include monitored URLs or scraped content in Webhook or Telegram payloads.
-
-### Console
-
-Default:
-
-```json
-"notification": {
-  "backend": "console",
-  "title": "WebMonitor change detected",
-  "message": "Content changed."
-}
-```
-
-### Desktop
-
-Install the optional dependency:
-
-```bash
-python -m pip install -r requirements-desktop.txt
-```
-
-Then configure `"backend": "desktop"` or use the backward-compatible CLI override:
-
-```bash
-python main.py --config config.json --desktop-notifications
-```
-
-### Generic Webhook
-
-Store the real Webhook URL in an environment variable, not in tracked JSON:
-
-```json
-"notification": {
-  "backend": "webhook",
-  "webhook_url_env": "WEBMONITOR_WEBHOOK_URL",
-  "title": "WebMonitor change detected",
-  "message": "Documentation changed."
-}
-```
-
-Webhook JSON payload:
-
-```json
-{
-  "event": "webmonitor.change",
-  "target": "docs",
-  "title": "WebMonitor change detected",
-  "message": "Documentation changed."
-}
-```
-
-The Webhook URL itself is never written to state or health output.
-
-### Telegram
-
-Configure environment-variable names only:
-
-```json
-"notification": {
-  "backend": "telegram",
-  "telegram_token_env": "WEBMONITOR_TELEGRAM_BOT_TOKEN",
-  "telegram_chat_id_env": "WEBMONITOR_TELEGRAM_CHAT_ID",
-  "title": "WebMonitor change detected",
-  "message": "Homepage changed."
-}
-```
-
-Set the real bot token and chat ID only in the runtime environment or a protected environment file. Delivery errors intentionally avoid printing the Telegram API URL because the token is embedded in that URL.
-
-### Alert delivery semantics
-
-On a detected change, Web Monitor sends the alert **before** committing the new digest. Only HTTP **2xx** responses count as successful Webhook delivery; Webhook and Telegram notifications do **not** follow redirects. Telegram must also return an API acknowledgement with `"ok": true`. If delivery fails, the old digest remains active and the same change is retried on the next check.
-
-This favors at-least-once notification delivery: a rare failure after the remote alert succeeds but before local state persistence can produce a duplicate alert, but a transient notification outage does not silently lose the change.
-
-## Health and metrics output
-
-Set `health_file` at the top level to write one atomic JSON snapshot after every monitoring cycle.
-
-Example:
-
-```json
-{
-  "version": 1,
-  "generated_at": "2026-08-26T08:30:00Z",
-  "healthy": true,
-  "targets_total": 2,
-  "checks_succeeded": 2,
-  "checks_failed": 0,
-  "status_counts": {
-    "baseline": 0,
-    "unchanged": 1,
-    "changed": 1,
-    "error": 0
-  },
-  "targets": [
-    {
-      "name": "homepage",
-      "status": "unchanged",
-      "matched_elements": 1
-    },
-    {
-      "name": "docs",
-      "status": "changed",
-      "matched_elements": 1
-    }
-  ]
-}
-```
-
-The health file intentionally excludes target URLs, selectors, scraped content, notification secrets, and Webhook destinations. It can be consumed by a supervisor, sidecar, local agent, or external health check.
-
-## Docker deployment
-
-Build:
-
-```bash
-docker build -t webmonitor .
-```
-
-The image runs as a non-root user. A container-oriented example is provided at `deploy/config.container.example.json`, using `/data` for mutable state and health output.
-
-Example:
-
-```bash
-docker run --rm \
-  --env-file ./webmonitor.env \
-  -v "$PWD/deploy/config.container.example.json:/config/config.json:ro" \
-  -v webmonitor-data:/data \
-  webmonitor
-```
-
-Keep the real `webmonitor.env` outside source control. The tracked `deploy/webmonitor.env.example` contains variable names only.
-
-Validation without network access:
-
-```bash
-docker run --rm \
-  -v "$PWD/deploy/config.container.example.json:/config/config.json:ro" \
-  webmonitor --config /config/config.json --validate-config
-```
-
-## systemd deployment
-
-Tracked deployment assets:
-
-```text
-deploy/
-â”œâ”€â”€ webmonitor.service
-â”œâ”€â”€ config.systemd.example.json
-â”œâ”€â”€ config.container.example.json
-â””â”€â”€ webmonitor.env.example
-```
-
-A typical Linux installation uses:
-
-- application code in `/opt/webmonitor`
-- configuration in `/etc/webmonitor/config.json`
-- secrets in `/etc/webmonitor/webmonitor.env`
-- state and health output in `/var/lib/webmonitor`
-
-Create the dedicated `webmonitor` user/group and install dependencies into
-`/opt/webmonitor/.venv` before enabling the unit. Protect the real environment file
-with mode `0600`; systemd reads it before dropping privileges.
-
-The service runs as a dedicated `webmonitor` user, uses `StateDirectory=webmonitor`, restarts on failure, applies a restrictive umask, and enables several systemd sandboxing controls.
-
-After adapting the example files:
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now webmonitor
-sudo systemctl status webmonitor
-```
-
-Do not place real notification credentials in the unit file or tracked repository files.
-
-## State privacy
-
-A target state file contains only identifiers shaped like:
-
-```json
-{
-  "version": 1,
-  "monitor_key": "<sha256>",
-  "sha256": "<sha256>"
-}
-```
-
-`monitor_key` identifies the combination of target URL, CSS selector, and comparison mode without storing those values directly.
-
-If an old state file does not include a monitor identity, or if the monitored definition changes, Web Monitor safely creates a new baseline instead of generating a potentially false alert.
-
-## Testing
-
-Run the complete test suite:
-
-```bash
-python -m unittest discover -s tests -v
-```
-
-The tests cover:
-
-- configuration validation
-- single- and multi-target configuration
-- target/state isolation
-- baseline, unchanged, and changed behavior
-- text and HTML comparison
-- retry/backoff and non-retryable failures
-- selector failures
-- privacy-safe HTTP errors
-- failed-notification state preservation
-- Webhook payload behavior
-- Telegram failure secrecy
-- privacy-safe health snapshots
-- real CLI subprocess execution against a local HTTP server
-- real local Webhook delivery
-- partial target failure behavior
-
-No CI test depends on a third-party monitored website or a real notification credential.
-
-## Continuous Integration
-
-GitHub Actions verifies Python **3.10 through 3.14** and checks:
-
-- dependency installation and consistency
-- source compilation
-- unit tests
-- localhost CLI end-to-end tests
-- tracked configuration validation without network access
-- core dependency vulnerabilities with `pip-audit`
-- optional desktop dependency vulnerabilities with `pip-audit`
-- Docker image build
-- non-root container execution
-- container configuration validation
-
-Workflow repository permissions are read-only, and checkout credentials are not persisted.
-
-## Security and responsible operation
-
-- monitor only pages you are authorized to access
-- choose a polling interval consistent with the target site's terms and acceptable-use policies
-- do not commit authenticated URLs, cookies, tokens, Webhook URLs, Telegram credentials, or authorization headers
-- use environment variables or protected environment files for notification secrets
-- keep local `config.json`, `.env` files, and `.webmonitor/` state outside source control
-- prefer HTTPS Webhook destinations outside local development
-- use explicit CSS selectors to minimize unnecessary processing
-- protect `/etc/webmonitor/webmonitor.env` with restrictive filesystem permissions
-
-See [SECURITY.md](SECURITY.md) for reporting and deployment guidance.
-
-## Current scope and limitations
-
-Web Monitor remains intentionally focused:
-
-- static HTTP/HTML fetching with `requests`
-- no JavaScript rendering or browser automation
-- no built-in login/session workflow
-- one polling interval per process
-- sequential target checks
-- no distributed scheduler or queue
-- no historical content archive
-- no hosted dashboard
-- health output is a local JSON snapshot, not a Prometheus server
-- Webhook/Telegram notifications are synchronous and retried by the next monitoring cycle if delivery fails
-
-These are explicit product boundaries rather than capabilities claimed by the current implementation.
-
-## License
-
-Released under the [MIT License](LICENSE).
-
-## HTTP response resource boundary
-
-`max_response_bytes` defaults to `2000000` (allowed: `1024`â€“`50000000`). Both the
-declared Content-Length and observed streamed body are checked. Requests decompresses
-compressed bodies before the observed-byte check. This bounds retained body data,
-not total process memory: decoding, decompression, HTML parsing, and hashing need
-additional memory. It is not a sandbox for hostile endpoints.
-
-Responses are closed on success, HTTP rejection, size rejection, and body-read
-failure. Unknown or non-text charsets fail that target with a controlled error;
-other targets continue. HTTP timeouts apply to connect/read inactivity, not an
-absolute deadline for the complete monitoring cycle.
-
-## Hosted browser experience
-
-[Open the GitHub Pages demo](https://alirezabelal.github.io/web-monitor/)
-
-The website introduces the Python product, explains its workflow and limitations, and provides an OS-specific Quick Start with a loopback tutorial. Installation is the primary path; plain-text comparison and the synthetic monitoring simulation remain optional educational experiences below the guide. Actual monitoring runs in your own Python environment.
-
-## Browser-local comparison and synthetic monitoring
-
-The [Signal Ledger website](https://alirezabelal.github.io/web-monitor/) offers two
-separate experiences:
-
-- **Real local computation:** edit two plain-text snapshots, normalize whitespace,
-  and inspect a changed-span summary. Each input is limited to 20,000 UTF-16 code
-  units; output previews to 500. The algorithm collapses JavaScript whitespace
-  runs, trims both ends, then compares exact strings. It does not parse HTML,
-  apply selectors, or claim parity with Beautiful Soup extraction. A linear
-  common-prefix/suffix summary can group multiple edits into one span.
-- **Guided simulation:** fictional targets demonstrate baselines, unchanged
-  content, exhausted request retries, recovery, content changes, delivery failure,
-  and retry-before-state-commit. Recovery is a separate event, not an alert.
-  Reset cancels and invalidates pending work. The ledger retains 60 events.
-
-The static site makes no monitoring requests, schedules no persistent checks,
-uses no analytics or persistent input storage, uploads nothing, and sends no
-notifications. `connect-src 'none'` remains enforced. Entered content is rendered
-as text and cleared on page exit. Clear inputs discards this workspace; it cannot
-erase original sources, browser extensions, downloads, or device memory.
-
-Run deterministic frontend regression tests:
-
-```bash
-node --test tests/browser_demo.test.cjs
-```
-
-The Pages workflow also runs isolated Playwright/Chromium and axe checks across
-320, 375, 390, 768, 1024, 1440, and 1920px viewports, including keyboard operation,
-reset races, comparison limits, safe rendering, recovery semantics, and network
-isolation. Browser tooling is not part of the Python application dependencies.
-
-### Notification response boundaries
-
-Webhook acknowledgements use the HTTP status without buffering the response body.
-Telegram acknowledgements are streamed with a 16 KiB decompressed body limit and
-must contain a JSON object with `"ok": true`. All notification responses are closed,
-including rejected responses and body-read failures. Owned HTTP sessions are closed
-on normal CLI exit, Ctrl+C, and partial monitor initialization failure; injected
-sessions remain the caller's responsibility. Notification failures retain the old
-digest and retry on the next check, rather than retrying delivery in the same cycle.
-
-HTTP 429 uses the configured exponential backoff; **Retry-After is not automatically
-honored**. If a target requests a longer wait, increase the configured interval or
-stop monitoring until permitted. Do not use aggressive polling to work around limits.
+MIT-licensed. Created by Alireza Belal. [Project introduction](https://alirezabelal.github.io/work/lab/web-monitor/) · [MIT License](LICENSE)
