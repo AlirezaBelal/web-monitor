@@ -66,9 +66,17 @@ if (get('compare')) {
     get('added').textContent = preview(right.slice(start, right.length-end));
     difference.hidden = false;
   };
-  window.addEventListener('pagehide', () => {
+  function clearPrivateInputs() {
     fields.forEach(field => {field.value = '';});
     report('ورودی‌ها و نتیجه پاک شدند.');
+  }
+  window.addEventListener('pagehide', clearPrivateInputs);
+  window.addEventListener('pageshow', event => {
+    const navigation = performance.getEntriesByType('navigation')[0];
+    if (event.persisted || navigation?.type === 'back_forward' || navigation?.type === 'reload') {
+      clearPrivateInputs();
+      setTimeout(clearPrivateInputs, 0);
+    }
   });
 }
 if (get('run')) {

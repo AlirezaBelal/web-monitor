@@ -50,6 +50,26 @@ try {
    await page.fill('#before','یک متن');await page.fill('#after','یک   متن');
    await page.click('#compare');assert(!(await page.locator('#difference').isVisible()));await snap('compare-unchanged');
    await page.click('#clear');assert.equal(await page.inputValue('#before'),'');
+   await page.fill('#before', 'é');
+   await page.fill('#after', 'e\u0301');
+   await page.click('#compare');
+   assert(await page.locator('#difference').isVisible());
+   await page.fill('#before', '👩‍💻'.repeat(501));
+   await page.fill('#after', 'متن');
+   await page.click('#compare');
+   assert.equal(await page.locator('#removed').textContent(), '👩‍💻'.repeat(500)+'…');
+   await page.fill('#before', 'synthetic browser history test');
+   await page.locator('header a[href="about.html"]').click();
+   await page.goBack();
+   await page.waitForFunction(() => document.querySelector('#before')?.value === '');
+   assert(await page.locator('#difference').isHidden());
+   await page.goForward();
+   await page.goBack();
+   await page.waitForFunction(() => document.querySelector('#after')?.value === '');
+   await page.fill('#after', 'synthetic browser reload test');
+   await page.reload();
+   await page.waitForFunction(() => document.querySelector('#after')?.value === '');
+
   }
   if(target==='simulator'){
    await page.click('#run');await page.click('#reset');await page.waitForTimeout(500);
