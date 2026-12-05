@@ -34,7 +34,7 @@ jobs:
       - run: node "$RUNNER_TEMP/monitor-qa/run.mjs"
         env:
           QA_ENGINE: ${{ matrix.key }}
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: monitor-qa-${{ matrix.key }}
