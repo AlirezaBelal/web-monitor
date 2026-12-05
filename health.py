@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 from typing import Optional
 
-from web_monitor import MonitorError
+from web_monitor import write_private_json
 
 
 @dataclass(frozen=True)
@@ -64,13 +63,4 @@ class HealthReporter:
             "targets": targets,
         }
 
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temporary_path = self.path.with_name(f"{self.path.name}.tmp")
-            temporary_path.write_text(
-                json.dumps(payload, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            temporary_path.replace(self.path)
-        except OSError as exc:
-            raise MonitorError("Unable to write health output") from exc
+        write_private_json(self.path, payload, "Unable to write health output")

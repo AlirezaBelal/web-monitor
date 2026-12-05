@@ -1,6 +1,7 @@
 """Command-line entry point for WebMonitor."""
 
 import argparse
+import signal
 import sys
 import time
 
@@ -50,9 +51,13 @@ def run_checks(monitors, show_name: bool) -> tuple[int, list[HealthRecord]]:
     """Run every configured target once and continue after individual failures."""
     failures = 0
     records = []
+    network_budget = 300.0 / max(1, len(monitors))
     for monitor in monitors:
         try:
-            result = monitor.check_once()
+            if isinstance(monitor, WebMonitor):
+                result = monitor.check_once(network_budget=network_budget)
+            else:
+                result = monitor.check_once()
             report_result(
                 monitor.config.name,
                 result.status,
@@ -89,6 +94,10 @@ def write_health(suite: MonitorSuiteConfig, records: list[HealthRecord]) -> bool
     except MonitorError as exc:
         print(f"Health output failed: {exc}", file=sys.stderr)
         return False
+
+
+def stop_monitoring(_signal, _frame):
+    raise KeyboardInterrupt
 
 
 def main() -> int:
@@ -162,4 +171,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, stop_monitoring)
     raise SystemExit(main())
